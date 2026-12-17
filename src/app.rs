@@ -1,5 +1,6 @@
 use std::io::Cursor;
 use std::io::Seek;
+use std::time::{Duration, Instant};
 
 use brainfuck_rs::error::InterpreterError;
 use brainfuck_rs::lexer::LexerToken;
@@ -9,10 +10,13 @@ use brainfuck_rs::parser::ParserBoundnessMode;
 use brainfuck_rs::parser::ParserError;
 
 const DEFAULT_MEMORY_ADDRESS: usize = 30000;
+const DEFAULT_STEP_DELAY_MS: u32 = 16;
 const DEFAULT_PROGRAM: &str = "++++++++[>++++[>++>+++>+++>+<<<<-]>+>+>->>+[<]<-]>>.>---.+++++++..+++.>>.<-.<.+++.------.--------.>>+.>++."; // This is the Brainfuck program for "Hello World!"
 
 pub struct BrainfuckGui {
     running: bool,
+    step_delay_ms: u32,
+    next_step_at: Option<Instant>,
     program: String,
     error_message: Option<String>,
     input: Cursor<String>,
@@ -33,6 +37,8 @@ impl BrainfuckGui {
 
         Self {
             running: false,
+            step_delay_ms: DEFAULT_STEP_DELAY_MS,
+            next_step_at: None,
             program,
             error_message: None,
             input: Cursor::new(String::new()),
@@ -221,6 +227,12 @@ impl BrainfuckGui {
         });
     }
 
+    fn schedule_next_step(&mut self, ctx: &egui::Context) {
+        let delay = Duration::from_millis(u64::from(self.step_delay_ms));
+        self.next_step_at = Some(Instant::now() + delay);
+        ctx.request_repaint_after(delay);
+    }
+
     fn brainfuck_step(&mut self) {
         // Handle 'ParserError::ProgramFinished' has a normal error, and keep the other errors
         let result = self.bf_parser.step(&mut self.input, &mut self.output);
@@ -235,9 +247,24 @@ impl BrainfuckGui {
 
 impl eframe::App for BrainfuckGui {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if !self.running {
+            self.next_step_at = None;
+            return;
+        }
+
+        if let Some(next_step_at) = self.next_step_at {
+            let delay = next_step_at.saturating_duration_since(Instant::now());
+            if !delay.is_zero() {
+                ctx.request_repaint_after(delay);
+                return;
+            }
+        }
+
+        self.brainfuck_step();
         if self.running {
-            self.brainfuck_step();
-            ctx.request_repaint();
+            self.schedule_next_step(ctx);
+        } else {
+            self.next_step_at = None;
         }
     }
 
@@ -269,11 +296,13 @@ impl eframe::App for BrainfuckGui {
                             tracing::info!("Starting Brainfuck interpreter");
 
                             self.running = true;
+                            self.schedule_next_step(ui.ctx());
                         }
                     } else if ui.button("Stop").clicked() {
                         tracing::info!("Stopping Brainfuck interpreter");
 
                         self.running = false;
+                        self.next_step_at = None;
                     }
 
                     if ui
@@ -292,6 +321,18 @@ impl eframe::App for BrainfuckGui {
                         tracing::info!("Resetting Brainfuck interpreter");
 
                         self.reset_fsm();
+                    }
+
+                    ui.separator();
+
+                    let delay_changed = ui
+                        .add(
+                            egui::Slider::new(&mut self.step_delay_ms, 1..=1000)
+                                .text("Step delay (ms)"),
+                        )
+                        .changed();
+                    if delay_changed && self.running {
+                        self.schedule_next_step(ui.ctx());
                     }
                 });
             });
